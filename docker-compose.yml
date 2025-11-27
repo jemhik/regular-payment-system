@@ -1,0 +1,93 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:17.2
+    container_name: regular-payments-db
+    environment:
+      POSTGRES_DB: regular_payments
+      POSTGRES_USER: payments_user
+      POSTGRES_PASSWORD: payments_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - payment-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments_user -d regular_payments"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # DAO Service (Data Access Layer)
+  dao-service:
+    build:
+      context: ./dao-service
+      dockerfile: Dockerfile
+    container_name: dao-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/regular_payments
+      SPRING_DATASOURCE_USERNAME: payments_user
+      SPRING_DATASOURCE_PASSWORD: payments_pass
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - payment-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Business Logic Service
+  business-logic-service:
+    build:
+      context: ./business-logic-service
+      dockerfile: Dockerfile
+    container_name: business-logic-service
+    environment:
+      DAO_SERVICE_URL: http://dao-service:8081
+    ports:
+      - "8082:8082"
+    depends_on:
+      dao-service:
+        condition: service_healthy
+    networks:
+      - payment-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8082/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Regulatory Module (Scheduler)
+  regulatory-module:
+    build:
+      context: ./regulatory-module
+      dockerfile: Dockerfile
+    container_name: regulatory-module
+    environment:
+      BUSINESS_LOGIC_SERVICE_URL: http://business-logic-service:8082
+      REGULATORY_SCHEDULER_FIXED_DELAY: 60000
+    ports:
+      - "8083:8083"
+    depends_on:
+      business-logic-service:
+        condition: service_healthy
+    networks:
+      - payment-network
+
+networks:
+  payment-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
